@@ -1,0 +1,6 @@
+# ---- Inputs / outputs -------------------------------------------------------
+samples: config/samples.tsv
+samples_test: config/samples.test.tsv
+raw_data_dir: data/raw
+results_dir: results
+logs_dir: logs

@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Data files
+data/raw
+data/processed
+!data/amr_records.csv
+!data/filtered_amr_records.csv
+
+# Results
+results/
+
+# OS spesific files
+.DS_Store
+
+# Environments
+.pixi/
+.snakemake/
