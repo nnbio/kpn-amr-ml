@@ -12,6 +12,9 @@ data/processed
 !data/amr_records.csv
 !data/filtered_amr_records.csv
 
+# Log files
+logs/
+
 # Results
 results/
 
