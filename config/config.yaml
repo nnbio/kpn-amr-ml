@@ -4,3 +4,7 @@ samples_test: config/samples.test.tsv
 raw_data_dir: data/raw
 results_dir: results
 logs_dir: logs
+
+# Mash settings
+mash_k: 21
+mash_s: 10000

@@ -10,23 +10,11 @@ RAW_DATA_DIR = Path(config["raw_data_dir"])
 LOGS_DIR = Path(config["logs_dir"])
 RESULTS_DIR = Path(config["results_dir"])
 
-rows = list(csv.DictReader(open("data/amr_records.csv")))
-seen, accs = set(), []
-for r in rows:
-    a = r["phenotype-SRA_accession"].strip().strip('"')
-    if a and a not in seen:
-        seen.add(a); accs.append(a)
 
-with open("config/samples.tsv", "w") as f:
-    f.write("sample\tfastq1\tfastq2\n")
-    for a in accs:
-        f.write(f"{a}\t{a}_1.fastq.gz\t{a}_2.fastq.gz\n")
-
-
-def get_samples(tsv_path: str | Path) -> dict[str : dict[str, str]]:
+def get_samples(tsv_path: str | Path) -> dict[str, dict[str, str]]:
     with open(tsv_path, "r", newline="") as f:
         return {
-            row["sample"]: {"r1": row["fastq1"], "r2": row["fastq2"]}
+            row["sample"]: {"r1": row["fastq_1"], "r2": row["fastq_2"]}
             for row in csv.DictReader(f, delimiter="\t")
         }
 
@@ -38,13 +26,22 @@ rule all:
     input:
         expand(RESULTS_DIR / "amr" / "{sample}_amrfinder.tsv", sample=SAMPLES),
         expand(RESULTS_DIR / "amr" / "{sample}_amr_genes.fa", sample=SAMPLES),
-        expand(RESULTS_DIR / "multiqc" / "multiqc_report.html", sample=SAMPLES),
+        RESULTS_DIR / "multiqc" / "multiqc_report.html",
+        expand(
+            RESULTS_DIR
+            / "kleborate"
+            / "{sample}"
+            / "klebsiella_pneumo_complex_output.txt",
+            sample=SAMPLES,
+        ),
+        RESULTS_DIR / "mash" / "distances.phylip",
 
 
+# ---------- Download FASTQ Files ----------
 rule fastq_dl:
     output:
-        r1=RAW_DATA_DIR / "{sample}_1.fastq.gz",
-        r2=RAW_DATA_DIR / "{sample}_2.fastq.gz",
+        r1=temp(RAW_DATA_DIR / "{sample}_1.fastq.gz"),
+        r2=temp(RAW_DATA_DIR / "{sample}_2.fastq.gz"),
     log:
         LOGS_DIR / "fastq_dl" / "{sample}.log",
     threads: 4
@@ -68,13 +65,14 @@ rule fastq_dl:
         """
 
 
+# ---------- Pre-assembly QC ----------
 rule fastp:
     input:
         r1=RAW_DATA_DIR / "{sample}_1.fastq.gz",
         r2=RAW_DATA_DIR / "{sample}_2.fastq.gz",
     output:
-        r1=RESULTS_DIR / "fastp" / "{sample}_1.trim.fastq.gz",
-        r2=RESULTS_DIR / "fastp" / "{sample}_2.trim.fastq.gz",
+        r1=temp(RESULTS_DIR / "fastp" / "{sample}_1.trim.fastq.gz"),
+        r2=temp(RESULTS_DIR / "fastp" / "{sample}_2.trim.fastq.gz"),
         html=RESULTS_DIR / "fastp" / "{sample}_fastp.html",
         json=RESULTS_DIR / "fastp" / "{sample}_fastp.json",
     log:
@@ -101,6 +99,7 @@ rule fastp:
         """
 
 
+# ---------- Assembly ----------
 rule shovill:
     input:
         r1=RESULTS_DIR / "fastp" / "{sample}_1.trim.fastq.gz",
@@ -120,7 +119,7 @@ rule shovill:
                 --R1 {input.r1} \
                 --R2 {input.r2} \
                 --gsize 5.5M \
-                --cpus 8 \
+                --cpus {threads} \
                 --ram 12 \
                 --depth 100 \
                 --force
@@ -128,6 +127,7 @@ rule shovill:
         """
 
 
+# ---------- Post-assembly QC ----------
 rule quast:
     input:
         a=RESULTS_DIR / "shovill" / "{sample}/contigs.fa",
@@ -149,6 +149,7 @@ rule quast:
         """
 
 
+# ---------- AMR ----------
 rule amrfinderplus:
     input:
         a=RESULTS_DIR / "shovill" / "{sample}/contigs.fa",
@@ -166,11 +167,13 @@ rule amrfinderplus:
                 --organism Klebsiella_pneumoniae \
                 --plus \
                 -o {output.amr} \
-                --nucleotide_output {output.genes}
+                --nucleotide_output {output.genes} \
+                --threads {threads}
         ) >{log} 2>&1
         """
 
 
+# ---------- QC Aggregation ----------
 rule multiqc:
     input:
         fastp=expand(RESULTS_DIR / "fastp" / "{sample}_fastp.json", sample=SAMPLES),
@@ -195,3 +198,112 @@ rule multiqc:
                 --force
         ) >{log} 2>&1
         """
+
+
+# ---------- Kleborate ----------
+rule kleborate:
+    input:
+        a=RESULTS_DIR / "shovill" / "{sample}/contigs.fa",
+    output:
+        txt=RESULTS_DIR
+        / "kleborate"
+        / "{sample}"
+        / "klebsiella_pneumo_complex_output.txt",
+    log:
+        LOGS_DIR / "kleborate" / "{sample}.log",
+    threads: 4
+    params:
+        outdir=lambda wc: RESULTS_DIR / "kleborate" / wc.sample,
+    shell:
+        """
+        (
+            kleborate \
+                --assemblies {input.a} \
+                --outdir {params.outdir} \
+                --preset kpsc \
+                --trim_headers \
+                --no_hamronization \
+                --no_genotype_spec \
+                --threads {threads}
+        ) >{log} 2>&1
+        """
+
+
+# ---------- Mash ----------
+rule mash_sketch:
+    input:
+        RESULTS_DIR / "shovill" / "{sample}" / "contigs.fa",
+    output:
+        RESULTS_DIR / "mash" / "sketches" / "{sample}.msh",
+    log:
+        LOGS_DIR / "mash" / "{sample}_sketch.log",
+    params:
+        prefix=lambda wc: RESULTS_DIR / "mash" / "sketches" / wc.sample,
+        k=config["mash_k"],
+        s=config["mash_s"],
+    shell:
+        """
+        (
+            mash sketch \
+                -k {params.k} \
+                -s {params.s} \
+                -o {params.prefix} {input}
+        ) >{log} 2>&1
+        """
+
+
+rule mash_paste:
+    input:
+        expand(
+            RESULTS_DIR / "mash" / "sketches" / "{sample}.msh", sample=sorted(SAMPLES)
+        ),
+    output:
+        msh=RESULTS_DIR / "mash" / "all.msh",
+        lst=RESULTS_DIR / "mash" / "sketch_list.txt",
+    log:
+        LOGS_DIR / "mash" / "paste.log",
+    run:
+        Path(output.lst).write_text("\n".join(map(str, input)) + "\n")
+        prefix = str(output.msh).removesuffix(".msh")
+        shell("mash paste -l {prefix} {output.lst} >{log} 2>&1")
+
+
+rule mash_triangle:
+    input:
+        RESULTS_DIR / "mash" / "all.msh",
+    output:
+        RESULTS_DIR / "mash" / "distances.phylip",
+    log:
+        LOGS_DIR / "mash" / "triangle.log",
+    threads: 8
+    shell:
+        """
+        (
+            mash triangle \
+                -p {threads} \
+                {input} >{output}
+        ) >{log} 2>&1
+        """
+
+
+# ---------- Lineage-aware splits ----------
+# rule make_splits:
+#     pass
+
+# rule prepare_xgboost_data:
+#     pass
+
+# rule train_xgboost:
+#     pass
+
+# rule prepare_dnabert_data:
+#     pass
+
+# rule tune_dnabert2:
+#     pass
+
+# rule baseline:
+#     pass
+
+# rule evaluate:
+#     pass
